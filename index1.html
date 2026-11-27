@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>공대 1호관 AR 길안내 시범</title>
+<style>
+/* VOICE: 길 위에 그려진 안내선처럼 짧고 분명하게
+   IDEA: 바닥에 칠한 빨간 유도선 + 문 앞 표지판
+   PICTURE: 사진/카메라 화면 위 원근 화살표와 목적지 핀
+   COLOUR and TYPE: 어두운 화면 위 빨강 하나, 흰 글씨. 시스템 한글 글꼴
+   LAYOUT: 화면 전체가 카메라, 위에 목적지, 아래에 안내 한 줄과 버튼 */
+:root{--red:#E11D2E;--ink:#fff;--glass:rgba(10,14,24,.72)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#000;color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;overflow:hidden;overscroll-behavior:none}
+#stage{position:fixed;inset:0;touch-action:none;user-select:none;-webkit-user-select:none}
+#bg,#cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#cam{display:none}
+#cv{position:absolute;inset:0;width:100%;height:100%}
+.top{position:absolute;left:10px;right:10px;top:10px;display:flex;gap:8px;align-items:flex-start}
+.dest{flex:1;display:flex;gap:6px;background:var(--glass);border-radius:14px;padding:6px;backdrop-filter:blur(8px)}
+select{flex:1;font-size:16px;padding:9px 8px;border-radius:10px;border:0;background:#fff;color:#0F172A}
+#mm{width:172px;flex:none;background:rgba(255,255,255,.92);border-radius:12px;overflow:hidden}
+#mm svg{display:block;width:100%;height:auto}
+@media(max-width:420px){#mm{width:128px}}
+.mode{position:absolute;left:12px;top:70px;display:flex;gap:6px;flex-wrap:wrap}
+.chip{background:var(--glass);font-size:13px;font-weight:600;padding:5px 10px;border-radius:99px}
+.chip.r{background:var(--red)}
+.bot{position:absolute;left:10px;right:10px;bottom:max(12px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px;align-items:center}
+#msg{background:var(--glass);backdrop-filter:blur(8px);border-radius:14px;padding:10px 16px;font-size:18px;font-weight:700;text-align:center;max-width:520px;width:100%}
+#msg small{display:block;font-size:13px;font-weight:500;opacity:.8;margin-top:2px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+button{font:inherit;font-weight:700;font-size:15px;border:0;border-radius:12px;padding:11px 14px;min-height:44px;background:rgba(255,255,255,.95);color:#0F172A;cursor:pointer}
+button.p{background:var(--red);color:#fff}
+button:disabled{opacity:.4}
+button:focus-visible,select:focus-visible{outline:3px solid #60A5FA;outline-offset:2px}
+.hide{display:none!important}
+#start{position:fixed;inset:0;background:rgba(8,11,20,.9);display:flex;align-items:center;justify-content:center;padding:16px;z-index:5;overflow:auto}
+.card{background:#fff;color:#0F172A;border-radius:18px;padding:20px;max-width:440px;width:100%}
+.card h1{font-size:22px;margin:0 0 4px;line-height:1.2}
+.card p{margin:0 0 14px;color:#475569;font-size:14px}
+.card label{display:block;font-size:14px;font-weight:700;margin:12px 0 6px}
+.card select{border:1px solid #CBD5E1;width:100%}
+.card .row{display:flex;gap:8px;margin-top:18px;flex-wrap:wrap}
+.card .row button{flex:1}
+.card button{background:#F1F5F9}
+.card button.p{background:var(--red)}
+#calib{position:fixed;inset:0;background:rgba(8,11,20,.55);display:flex;align-items:flex-end;justify-content:center;padding:16px;z-index:6}
+.col{display:flex;flex-direction:column;gap:10px;margin-top:6px}
+.col button{width:100%;font-size:16px;min-height:52px}
+#warn{font-size:13px;color:#B91C1C;margin-top:12px;line-height:1.5}
+.note{font-size:12px;color:#64748B;margin-top:12px;line-height:1.5}
+</style>
+</head>
+<body>
+<div id="stage">
+  <img id="bg" alt="">
+  <video id="cam" playsinline muted autoplay></video>
+  <canvas id="cv"></canvas>
+  <div class="top">
+    <div class="dest"><select id="dsel" aria-label="목적지"></select></div>
+    <div id="mm"><svg id="mmsvg"></svg></div>
+  </div>
+  <div class="mode"><span class="chip r" id="cmode">사진 체험</span><span class="chip" id="cpos"></span><span class="chip hide" id="csteps"></span></div>
+  <div class="bot">
+    <div id="msg"></div>
+    <div class="btns" id="simB">
+      <button id="bl">⟲ 왼쪽</button><button class="p" id="bf">▲ 앞으로</button><button id="br">오른쪽 ⟳</button>
+    </div>
+    <div class="btns hide" id="camB">
+      <button id="bcal">방향 다시 맞추기</button><button class="p" id="barr">지점 도착</button><button id="bback">처음으로</button>
+    </div>
+  </div>
+</div>
+<div id="calib" class="hide">
+  <div class="card">
+    <h1>지금 어느 쪽을 보고 있나요?</h1>
+    <p>휴대폰을 세워 복도 방향으로 똑바로 들고, 보고 있는 쪽을 눌러 주세요.</p>
+    <div class="col">
+      <button class="p" id="cE">유리문 쪽 (동쪽, I7 방향)</button>
+      <button class="p" id="cW">긴 복도·계단 쪽 (서쪽, H10 방향)</button>
+      <button id="cX">닫기</button>
+    </div>
+    <div class="note" id="sens"></div>
+  </div>
+</div>
+<div id="start">
+  <div class="card">
+    <h1>공대 1호관 AR 길안내 시범</h1>
+    <p>1층 동쪽 위 복도(H10~I7) 구간에서 바닥에 빨간 화살표로 길을 안내해요.</p>
+    <label for="ssel">지금 있는 곳</label><select id="ssel"></select>
+    <label for="sdest">가려는 곳</label><select id="sdest"></select>
+    <div class="row"><button class="p" id="goSim">사진으로 체험</button><button id="goCam">카메라 AR 시작</button></div>
+    <div id="warn"></div>
+    <div class="note">카메라 AR은 휴대폰에서 https 주소로 열었을 때만 동작해요. 위치는 걸음 수와 휴대폰 방향으로 추정해서, 지점에 도착할 때마다 "지점 도착"을 눌러 맞춰 주세요.</div>
+  </div>
+</div>
+<script>
+{
+const D={"bounds": [66, -0.5, 111, 24], "walls": [[72.44, 0.16, 109.29, 0.56], [67.74, 0.26, 72.44, 0.66], [72.44, 0.56, 106.6, 0.66], [108.81, 0.56, 109.29, 0.66], [67.74, 0.66, 68.03, 15.7], [76.57, 0.66, 76.86, 0.76], [78.49, 0.66, 78.78, 2.85], [81.75, 0.66, 82.04, 0.76], [92.69, 0.66, 92.88, 8.43], [103.82, 0.66, 104.11, 8.43], [108.91, 0.66, 109.29, 2.65], [76.57, 0.76, 76.76, 24], [81.85, 0.76, 82.04, 8.43], [76.76, 0.86, 76.86, 0.96], [76.76, 1.16, 76.86, 1.36], [108.91, 2.65, 109.2, 13.91], [78.59, 2.85, 78.78, 8.33], [108.81, 3.75, 108.91, 15.7], [78.78, 6.84, 78.87, 8.23], [76.76, 7.43, 76.86, 7.63], [68.03, 7.83, 76.57, 8.23], [76.76, 7.83, 76.86, 8.23], [92.6, 8.03, 92.69, 8.43], [78.87, 8.13, 81.85, 8.23], [82.04, 8.13, 92.6, 8.43], [92.88, 8.13, 103.82, 8.23], [104.11, 8.13, 108.81, 8.43], [71.39, 8.23, 71.58, 15.8], [79.26, 8.23, 81.85, 8.33], [92.88, 8.23, 93.36, 8.33], [93.65, 8.23, 103.82, 8.33], [78.68, 8.33, 78.78, 8.43], [79.45, 8.33, 81.85, 8.43], [92.88, 8.33, 93.07, 8.43], [93.84, 8.33, 93.94, 8.43], [94.03, 8.33, 103.82, 8.43], [85.88, 10.32, 85.97, 10.52], [106.7, 10.32, 106.8, 10.42], [108.72, 10.32, 108.81, 15.7], [80.7, 10.42, 85.11, 10.62], [85.97, 10.42, 86.36, 10.62], [87.61, 10.42, 92.98, 10.52], [93.75, 10.42, 103.15, 10.52], [103.82, 10.42, 106.13, 10.62], [106.8, 10.42, 108.72, 10.62], [85.11, 10.52, 85.21, 10.62], [85.49, 10.52, 85.88, 10.62], [87.61, 10.52, 92.88, 10.62], [93.84, 10.52, 103.34, 10.62], [103.53, 10.52, 103.82, 10.62], [106.6, 10.52, 106.8, 10.62], [80.7, 10.62, 82.33, 10.72], [85.69, 10.62, 86.17, 10.72], [89.24, 10.62, 89.72, 10.72], [96.53, 10.62, 96.91, 10.72], [100.08, 10.62, 100.46, 10.72], [103.73, 10.62, 104.11, 10.72], [80.7, 10.72, 82.23, 11.52], [85.88, 10.72, 86.17, 15.7], [89.33, 10.72, 89.62, 15.7], [96.63, 10.72, 96.82, 15.7], [100.08, 10.72, 100.37, 15.7], [103.73, 10.72, 104.01, 15.7], [68.03, 11.52, 71.39, 11.82], [80.7, 11.52, 80.98, 12.61], [81.85, 11.52, 82.23, 12.51], [80.98, 11.62, 81.85, 12.51], [68.03, 11.82, 68.13, 11.92], [71.29, 11.82, 71.39, 11.92], [81.94, 12.51, 82.23, 15.7], [80.79, 12.61, 80.98, 12.71], [80.79, 12.71, 80.89, 12.81], [108.91, 13.91, 109.1, 15.6], [96.82, 15.2, 96.91, 15.7], [78.59, 15.3, 81.94, 15.7], [82.23, 15.3, 85.88, 15.7], [86.17, 15.3, 89.33, 15.7], [89.62, 15.3, 96.63, 15.7], [96.91, 15.3, 100.08, 15.7], [100.37, 15.3, 103.73, 15.7], [104.01, 15.3, 108.72, 15.7], [68.03, 15.4, 71.39, 15.8], [71.58, 15.4, 74.94, 15.8], [76.76, 15.4, 76.86, 24], [78.49, 15.4, 78.59, 21.48], [74.94, 15.5, 76.57, 15.9], [76.86, 15.6, 76.95, 24], [108.91, 15.6, 109.0, 15.7], [67.84, 15.7, 68.03, 15.8], [78.59, 15.7, 78.87, 21.68], [72.25, 15.8, 74.94, 15.9], [78.87, 21.18, 85.97, 21.58], [85.97, 21.28, 86.17, 24], [80.79, 21.58, 85.97, 21.68], [78.59, 21.68, 78.78, 22.57], [85.78, 21.68, 85.97, 23.57], [78.68, 22.57, 78.78, 24], [78.59, 23.47, 78.68, 24], [85.88, 23.57, 85.97, 24], [91.98, 10.92, 92.18, 15.1], [94.16, 10.92, 94.36, 15.1]], "rooms": [{"label": "172", "kind": "room", "c": [106.69, 4.15], "rects": [[104.3, 0.76, 108.72, 7.93]], "name": ""}, {"label": "162", "kind": "room", "c": [72.43, 4.18], "rects": [[68.22, 0.96, 76.47, 7.53]], "name": "건축시공실험실"}, {"label": "", "kind": "misc", "c": [80.37, 4.3], "rects": [[79.16, 0.76, 81.46, 7.93], [78.97, 0.96, 79.16, 3.35], [81.46, 0.96, 81.66, 7.93]], "name": ""}, {"label": "161", "kind": "room", "c": [87.26, 4.15], "rects": [[82.42, 0.76, 92.4, 7.93], [82.23, 0.96, 82.42, 7.73], [92.4, 0.96, 92.6, 7.73]], "name": "전산실습실 II"}, {"label": "158", "kind": "room", "c": [98.65, 4.18], "rects": [[93.17, 0.76, 103.53, 7.73], [103.53, 0.96, 103.73, 7.73], [94.13, 7.73, 103.53, 7.93]], "name": "전자계산실"}, {"label": "", "kind": "misc", "c": [69.66, 9.82], "rects": [[68.22, 8.33, 71.1, 11.32]], "name": ""}, {"label": "163", "kind": "room", "c": [74.22, 11.75], "rects": [[71.87, 8.33, 76.28, 15.3], [76.28, 8.53, 76.47, 15.1]], "name": "건축시공실험실"}, {"label": "", "kind": "misc", "c": [90.52, 9.42], "rects": [[87.99, 8.73, 92.79, 8.93], [88.18, 8.93, 92.79, 9.33], [88.37, 9.33, 92.79, 10.12]], "name": ""}, {"label": "", "kind": "corridor", "c": [100.98, 9.4], "rects": [[94.51, 8.73, 108.72, 9.13], [94.32, 9.13, 102.77, 10.12], [104.3, 9.13, 105.84, 10.12], [107.18, 9.13, 108.72, 10.12]], "name": ""}, {"label": "WC", "kind": "wc", "c": [84.08, 12.83], "rects": [[82.42, 10.92, 85.69, 15.1]], "name": ""}, {"label": "152", "kind": "room", "c": [87.8, 12.83], "rects": [[87.8, 10.92, 89.14, 15.1], [86.45, 11.12, 87.8, 15.1]], "name": "교직원 휴게실"}, {"label": "156", "kind": "room", "c": [98.55, 12.7], "rects": [[97.2, 10.92, 99.89, 15.1]], "name": "SCENE"}, {"label": "157", "kind": "room", "c": [102.13, 12.66], "rects": [[100.66, 10.92, 103.53, 15.1]], "name": "자료실"}, {"label": "171", "kind": "room", "c": [106.41, 12.63], "rects": [[104.3, 10.92, 108.72, 14.7], [104.3, 14.7, 108.52, 15.1]], "name": ""}, {"label": "", "kind": "misc", "c": [69.67, 13.7], "rects": [[68.22, 12.11, 71.1, 15.1], [68.41, 15.1, 71.1, 15.3]], "name": ""}, {"label": "153", "kind": "room", "c": [90.94, 13.01], "rects": [[89.91, 10.92, 91.98, 15.1]], "name": "신기술 연구센터"}, {"label": "154", "kind": "room", "c": [93.17, 13.01], "rects": [[92.18, 10.92, 94.16, 15.1]], "name": ""}, {"label": "155", "kind": "room", "c": [95.4, 13.01], "rects": [[94.36, 10.92, 96.43, 15.1]], "name": ""}], "stairs": [[78.95, 10.58, 82.13, 15.94]], "pts": [{"id": "H10", "xy": [78.7, 11.3], "photos": [{"src": "img/H10_0.jpg", "hd": 90}, {"src": "img/H10_1.jpg", "hd": 135}, {"src": "img/H10_2.jpg", "hd": 180}, {"src": "img/H10_3.jpg", "hd": 225}, {"src": "img/H10_4.jpg", "hd": 270}, {"src": "img/H10_5.jpg", "hd": 315}, {"src": "img/H10_6.jpg", "hd": 0}, {"src": "img/H10_7.jpg", "hd": 45}]}, {"id": "I1", "xy": [82.53, 10.14], "photos": [{"src": "img/I1_0.jpg", "hd": 90}, {"src": "img/I1_1.jpg", "hd": 135}, {"src": "img/I1_2.jpg", "hd": 180}, {"src": "img/I1_3.jpg", "hd": 225}, {"src": "img/I1_4.jpg", "hd": 270}, {"src": "img/I1_5.jpg", "hd": 315}, {"src": "img/I1_6.jpg", "hd": 0}, {"src": "img/I1_7.jpg", "hd": 45}]}, {"id": "I2", "xy": [86.51, 10.0], "photos": [{"src": "img/I2_0.jpg", "hd": 90}, {"src": "img/I2_1.jpg", "hd": 135}, {"src": "img/I2_2.jpg", "hd": 180}, {"src": "img/I2_3.jpg", "hd": 225}, {"src": "img/I2_4.jpg", "hd": 270}, {"src": "img/I2_5.jpg", "hd": 315}, {"src": "img/I2_6.jpg", "hd": 0}, {"src": "img/I2_7.jpg", "hd": 45}]}, {"id": "I3", "xy": [90.51, 10.0], "photos": [{"src": "img/I3_0.jpg", "hd": 90}, {"src": "img/I3_1.jpg", "hd": 135}, {"src": "img/I3_2.jpg", "hd": 180}, {"src": "img/I3_3.jpg", "hd": 225}, {"src": "img/I3_4.jpg", "hd": 270}, {"src": "img/I3_5.jpg", "hd": 315}, {"src": "img/I3_6.jpg", "hd": 0}, {"src": "img/I3_7.jpg", "hd": 45}]}, {"id": "I4", "xy": [94.51, 10.0], "photos": [{"src": "img/I4_0.jpg", "hd": 90}, {"src": "img/I4_1.jpg", "hd": 135}, {"src": "img/I4_2.jpg", "hd": 180}, {"src": "img/I4_3.jpg", "hd": 225}, {"src": "img/I4_4.jpg", "hd": 270}, {"src": "img/I4_5.jpg", "hd": 315}, {"src": "img/I4_6.jpg", "hd": 0}, {"src": "img/I4_7.jpg", "hd": 45}]}, {"id": "I5", "xy": [98.51, 10.0], "photos": [{"src": "img/I5_0.jpg", "hd": 270}, {"src": "img/I5_1.jpg", "hd": 315}, {"src": "img/I5_2.jpg", "hd": 0}, {"src": "img/I5_3.jpg", "hd": 45}, {"src": "img/I5_4.jpg", "hd": 90}, {"src": "img/I5_5.jpg", "hd": 135}, {"src": "img/I5_6.jpg", "hd": 180}]}, {"id": "I6", "xy": [102.51, 10.0], "photos": [{"src": "img/I6_0.jpg", "hd": 90}, {"src": "img/I6_1.jpg", "hd": 135}, {"src": "img/I6_2.jpg", "hd": 180}, {"src": "img/I6_3.jpg", "hd": 225}, {"src": "img/I6_4.jpg", "hd": 270}, {"src": "img/I6_5.jpg", "hd": 315}, {"src": "img/I6_6.jpg", "hd": 0}, {"src": "img/I6_7.jpg", "hd": 45}]}, {"id": "I7", "xy": [108.0, 10.0], "photos": [{"src": "img/I7_0.jpg", "hd": 90}, {"src": "img/I7_1.jpg", "hd": 135}, {"src": "img/I7_2.jpg", "hd": 180}, {"src": "img/I7_3.jpg", "hd": 225}, {"src": "img/I7_4.jpg", "hd": 270}, {"src": "img/I7_5.jpg", "hd": 315}, {"src": "img/I7_6.jpg", "hd": 0}, {"src": "img/I7_7.jpg", "hd": 45}]}], "vt": {"I7": 0.0, "I6": 7.8, "I5": 13.5, "I4": 19.2, "I3": 24.9, "I2": 30.6, "I1": 36.3, "H10": 42.0}, "vpath": ["I7", "I6", "I5", "I4", "I3", "I2", "I1", "H10"], "dests": [{"label": "162", "name": "건축시공실험실", "door": [72.34, 7.53], "s": 0.0, "off": 7.39}, {"label": "163", "name": "건축시공실험실", "door": [76.28, 11.82], "s": 0.0, "off": 2.47}, {"label": "WC", "name": "", "door": [84.06, 10.92], "s": 5.5, "off": 0.83}, {"label": "161", "name": "전산실습실 II", "door": [84.0, 7.93], "s": 5.55, "off": 2.16}, {"label": "152", "name": "교직원 휴게실", "door": [88.47, 10.92], "s": 9.94, "off": 0.92}, {"label": "153", "name": "신기술 연구센터", "door": [90.94, 10.92], "s": 12.41, "off": 0.92}, {"label": "154", "name": "", "door": [93.17, 10.92], "s": 14.64, "off": 0.92}, {"label": "155", "name": "", "door": [95.4, 10.92], "s": 16.87, "off": 0.92}, {"label": "158", "name": "전자계산실", "door": [98.35, 7.73], "s": 19.82, "off": 2.27}, {"label": "156", "name": "", "door": [98.55, 10.92], "s": 20.01, "off": 0.92}, {"label": "157", "name": "자료실", "door": [102.09, 10.92], "s": 23.56, "off": 0.92}, {"label": "172", "name": "", "door": [106.51, 7.93], "s": 27.98, "off": 2.07}, {"label": "171", "name": "", "door": [106.51, 10.92], "s": 27.98, "off": 0.92}], "S": [0, 4.0, 7.98, 11.98, 15.98, 19.98, 23.98, 29.47]};
+const P=D.pts,S=D.S,N=P.length,TOT=S[N-1];
+const $=id=>document.getElementById(id);
+const rad=d=>d*Math.PI/180,deg=r=>r*180/Math.PI;
+const norm=a=>((a%360)+360)%360;
+const ad=(a,b)=>{let d=Math.abs(norm(a)-norm(b));return d>180?360-d:d};
+const sdiff=(a,b)=>{let d=norm(a-b);return d>180?d-360:d};
+const brg=(a,b)=>norm(deg(Math.atan2(b[0]-a[0],-(b[1]-a[1]))));
+const lab=d=>d.label==='WC'?'화장실':d.label+'호';
+// route geometry: s -> xy, tangent heading
+function at(s){s=Math.max(0,Math.min(TOT,s));let i=0;while(i<N-2&&S[i+1]<s)i++;const a=P[i].xy,b=P[i+1].xy,u=(s-S[i])/(S[i+1]-S[i]);return [a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]}
+function tan(s){s=Math.max(0,Math.min(TOT-1e-3,s));let i=0;while(i<N-2&&S[i+1]<=s)i++;return brg(P[i].xy,P[i+1].xy)}
+// state
+let mode='sim',pi=N-1,s=S[N-1],hd=270,dest=null,pitch=0;
+let yawRaw=null,yawOff=0,calibrated=false,steps=0,stepLen=0.65;
+// selects
+const opts=D.dests.map((d,i)=>`<option value="${i}">${lab(d)}${d.name?' · '+d.name:''}</option>`).join('');
+$('dsel').innerHTML='<option value="">목적지 선택</option>'+opts;
+$('sdest').innerHTML=opts;$('sdest').value=String(D.dests.findIndex(d=>d.label==='155'));
+const landmark={H10:'계단 앞',I1:'161호 · 계단 옆',I2:'152호 · 화장실 앞',I3:'153호 앞',I4:'154 · 155호 앞',I5:'156호 · 학과 게시판',I6:'157호 앞',I7:'동쪽 끝 유리문 · 엘리베이터'};
+$('ssel').innerHTML=P.map((p,i)=>`<option value="${i}">${p.id} · ${landmark[p.id]||''}</option>`).join('');$('ssel').value=String(N-1);
+// photo for sim
+const img=$('bg'),cam=$('cam'),cv=$('cv'),cx2=cv.getContext('2d');
+function photo(){const ps=P[pi].photos;let b=ps[0];ps.forEach(p=>{if(ad(p.hd,hd)<ad(b.hd,hd))b=p});return b}
+function setPhoto(){const ph=photo();hd=ph.hd;if(img.getAttribute('src')!==ph.src){img.src=ph.src}}
+img.onload=()=>draw();
+// projection
+function cameraModel(){const W=cv.clientWidth,H=cv.clientHeight;let mw,mh,fovLong;
+  if(mode==='sim'){mw=img.naturalWidth||1200;mh=img.naturalHeight||1600;fovLong=67}else{mw=cam.videoWidth||720;mh=cam.videoHeight||1280;fovLong=65}
+  const k=Math.max(W/mw,H/mh),f=(Math.max(mw,mh)/2)/Math.tan(rad(fovLong/2))*k;return {W,H,f}}
+const CAMH=1.4;
+function proj(C,yaw,pit,q,zq,M){const dx=q[0]-C[0],dy=q[1]-C[1],t=rad(yaw);
+  const zf=dx*Math.sin(t)-dy*Math.cos(t),xr=dx*Math.cos(t)+dy*Math.sin(t),yv=zq-CAMH,p=rad(pit);
+  const zc=zf*Math.cos(p)-yv*Math.sin(p),yc=zf*Math.sin(p)+yv*Math.cos(p);
+  if(zc<0.35)return null;return [M.W/2+M.f*xr/zc,M.H/2-M.f*yc/zc,zc]}
+function curPos(){return mode==='sim'?P[pi].xy:at(s)}
+function curS(){return mode==='sim'?S[pi]:s}
+function curYaw(){return mode==='sim'?hd:norm((yawRaw??0)+yawOff)}
+// drawing
+function resize(){const r=devicePixelRatio||1;cv.width=cv.clientWidth*r;cv.height=cv.clientHeight*r;cx2.setTransform(r,0,0,r,0,0)}
+addEventListener('resize',()=>{resize();draw()});
+function chevron(C,yaw,pit,M,sc,dir,alpha){ // floor chevron centred at route s=sc pointing dir(+1/-1)
+  const c=at(sc),t=rad(tan(sc)+(dir<0?180:0)),f=[Math.sin(t),-Math.cos(t)],r=[Math.cos(t),Math.sin(t)],L=0.45,Wd=0.42,T=0.16;
+  const pt=(a,b)=>[c[0]+f[0]*a+r[0]*b,c[1]+f[1]*a+r[1]*b];
+  const poly=[pt(L/2,0),pt(-L/2,Wd),pt(-L/2+T,Wd),pt(L/2-T*1.2,0),pt(-L/2+T,-Wd),pt(-L/2,-Wd)].map(q=>proj(C,yaw,pit,q,0,M));
+  if(poly.some(v=>!v))return;cx2.globalAlpha=alpha;cx2.beginPath();poly.forEach((v,i)=>i?cx2.lineTo(v[0],v[1]):cx2.moveTo(v[0],v[1]));cx2.closePath();
+  cx2.fillStyle='#E11D2E';cx2.fill();cx2.lineWidth=2;cx2.strokeStyle='rgba(255,255,255,.9)';cx2.stroke();cx2.globalAlpha=1}
+function pill(x,y,text,sub){cx2.font='700 17px -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif';const w1=cx2.measureText(text).width;cx2.font='500 13px -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif';const w2=sub?cx2.measureText(sub).width:0;
+  const w=Math.max(w1,w2)+24,h=sub?50:34;x=Math.max(w/2+6,Math.min(cv.clientWidth-w/2-6,x));y=Math.max(h+80,y);
+  cx2.fillStyle='#E11D2E';cx2.beginPath();cx2.roundRect(x-w/2,y-h-10,w,h,10);cx2.fill();cx2.beginPath();cx2.moveTo(x-8,y-10);cx2.lineTo(x+8,y-10);cx2.lineTo(x,y);cx2.fill();
+  cx2.fillStyle='#fff';cx2.textAlign='center';cx2.font='700 17px -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif';cx2.fillText(text,x,y-h-10+23);
+  if(sub){cx2.font='500 13px -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif';cx2.fillText(sub,x,y-h-10+41)}}
+function bigTurn(side){const W=cv.clientWidth,H=cv.clientHeight,x=side>0?W-54:54,y=H*0.45;cx2.save();cx2.translate(x,y);if(side<0)cx2.scale(-1,1);
+  cx2.fillStyle='#E11D2E';cx2.strokeStyle='#fff';cx2.lineWidth=3;cx2.beginPath();cx2.moveTo(-26,-22);cx2.lineTo(6,-22);cx2.lineTo(6,-40);cx2.lineTo(36,0);cx2.lineTo(6,40);cx2.lineTo(6,22);cx2.lineTo(-26,22);cx2.closePath();cx2.fill();cx2.stroke();cx2.restore()}
+function draw(){
+  const W=cv.clientWidth,H=cv.clientHeight;cx2.clearRect(0,0,W,H);
+  const C=curPos(),yaw=curYaw(),pit=mode==='sim'?0:pitch,M=cameraModel(),cs=curS();
+  let text='',sub='';
+  if(!dest){text='위에서 목적지를 골라 주세요';}
+  else{
+    const ds=dest.s,dir=ds>=cs?1:-1,rem=Math.abs(ds-cs);
+    // chevrons along route from current toward destination
+    for(let k=0.9;k<Math.min(rem,26);k+=1.1){const sc=cs+dir*k;const a=k<3?0.95:Math.max(0.35,0.95-(k-3)*0.03);chevron(C,yaw,pit,M,sc,dir,a)}
+    // destination pin
+    const top=proj(C,yaw,pit,dest.door,1.9,M),bot=proj(C,yaw,pit,dest.door,0,M);
+    const dist=Math.hypot(dest.door[0]-C[0],dest.door[1]-C[1]);
+    if(top&&bot&&top[0]>-40&&top[0]<W+40){cx2.strokeStyle='#E11D2E';cx2.lineWidth=4;cx2.beginPath();cx2.moveTo(bot[0],bot[1]);cx2.lineTo(top[0],top[1]);cx2.stroke();
+      cx2.fillStyle='#fff';cx2.beginPath();cx2.arc(bot[0],bot[1],5,0,7);cx2.fill();pill(top[0],top[1],lab(dest),dist.toFixed(0)+'m')}
+    const want=rem<1.6?brg(C,dest.door):tan(cs+(dir>0?0:-1e-3))+(dir<0?180:0);const turn=sdiff(want,yaw);
+    if(rem<1.6){const side=turn>25?'오른쪽':turn<-25?'왼쪽':'바로 앞';text=side==='바로 앞'?`도착! ${lab(dest)}이 바로 앞이에요`:`도착! ${side}에 ${lab(dest)}이 있어요`;if(Math.abs(turn)>40)bigTurn(turn>0?1:-1)}
+    else if(Math.abs(turn)>40){text=Math.abs(turn)>140?'뒤로 돌아요':(turn>0?'오른쪽으로 돌아요':'왼쪽으로 돌아요');bigTurn(turn>0?1:-1)}
+    else{text=`빨간 화살표를 따라 ${Math.round(rem)}m 직진`;sub=`${lab(dest)}은 가는 방향 ${sideOf(dest,ds,dir)}에 있어요`;}
+  }
+  if(mode==='cam'&&!calibrated){text='먼저 방향을 맞춰 주세요';sub='"방향 다시 맞추기"를 눌러요'}
+  if(toastUntil>performance.now()){text=toastText;sub=''}
+  setHTML($('msg'),text+(sub?`<small>${sub}</small>`:''));
+  setHTML($('cpos'),mode==='sim'?P[pi].id+' 지점':'근처 '+P[nearestPt(s)].id);
+  drawMap();
+}
+let toastText='',toastUntil=0;function toast(t){toastText=t;toastUntil=performance.now()+2500;draw()}
+function setHTML(el,h){if(el._h!==h){el._h=h;el.innerHTML=h}}
+function tap(el,fn){let last=0;const go=e=>{const now=Date.now();if(now-last<450)return;last=now;if(e.type==='touchend')e.preventDefault();fn(e)};el.addEventListener('touchend',go,{passive:false});el.addEventListener('click',go)}
+function sideOf(d,ds,dir){const t=tan(ds)+(dir<0?180:0),b=brg(at(ds),d.door);return sdiff(b,t)>0?'오른쪽':'왼쪽'}
+function nearestPt(sv){let b=0;S.forEach((v,i)=>{if(Math.abs(v-sv)<Math.abs(S[b]-sv))b=i});return b}
+// minimap
+const [X0,Y0,X1,Y1]=D.bounds,mm=$('mmsvg'),K=4;mm.setAttribute('viewBox',`0 0 ${(X1-X0)*K} ${(Y1-Y0)*K}`);
+const mx=x=>((x-X0)*K).toFixed(1),my=y=>((y-Y0)*K).toFixed(1);
+const base=D.walls.map(q=>`<rect x="${mx(q[0])}" y="${my(q[1])}" width="${((q[2]-q[0])*K).toFixed(1)}" height="${((q[3]-q[1])*K).toFixed(1)}" fill="#94A3B8"/>`).join('');
+let mapKey='';
+function drawMap(){const C=curPos(),y=rad(curYaw());const key=[C[0].toFixed(1),C[1].toFixed(1),Math.round(curYaw()/8),dest?dest.label:'',mode].join('|');if(key===mapKey)return;mapKey=key;let h=base;
+  if(dest){const a=Math.min(curS(),dest.s),b=Math.max(curS(),dest.s),pts=[at(a)];P.forEach((p,i)=>{if(S[i]>a&&S[i]<b)pts.push(p.xy)});pts.push(at(b));
+    h+=`<polyline points="${pts.map(p=>mx(p[0])+','+my(p[1])).join(' ')}" fill="none" stroke="#E11D2E" stroke-width="4" stroke-linecap="round"/><circle cx="${mx(dest.door[0])}" cy="${my(dest.door[1])}" r="5" fill="#E11D2E"/>`}
+  P.forEach((p,i)=>h+=`<circle class="mp" data-i="${i}" cx="${mx(p.xy[0])}" cy="${my(p.xy[1])}" r="7" fill="#3B82F6" fill-opacity=".55"/>`);
+  const cxp=+mx(C[0]),cyp=+my(C[1]),r=26,a1=y-0.5,a2=y+0.5;
+  h+=`<path d="M${cxp} ${cyp}L${cxp+r*Math.sin(a1)} ${cyp-r*Math.cos(a1)}A${r} ${r} 0 0 1 ${cxp+r*Math.sin(a2)} ${cyp-r*Math.cos(a2)}Z" fill="rgba(29,78,216,.35)"/><circle cx="${cxp}" cy="${cyp}" r="6" fill="#1D4ED8" stroke="#fff" stroke-width="2"/>`;
+  mm.innerHTML=h}
+tap(mm,e=>{const pt=(e.changedTouches?e.changedTouches[0]:e);const r=mm.getBoundingClientRect();const x=X0+(pt.clientX-r.left)/r.width*(X1-X0),y=Y0+(pt.clientY-r.top)/r.height*(Y1-Y0);let b=0;P.forEach((p,i)=>{if(Math.hypot(p.xy[0]-x,p.xy[1]-y)<Math.hypot(P[b].xy[0]-x,P[b].xy[1]-y))b=i});if(Math.hypot(P[b].xy[0]-x,P[b].xy[1]-y)>4)return;if(mode==='sim'){pi=b;setPhoto()}else{s=S[b];toast(P[b].id+' 지점으로 위치를 맞췄어요')}draw()});
+// sim controls
+function turn(d){const hs=P[pi].photos.map(p=>p.hd);let h=hd;for(let k=0;k<8;k++){h=norm(h+45*d);if(hs.includes(h))break}hd=h;setPhoto();draw()}
+function fwd(){const a=P[pi].xy;let best=null,bd=60;[pi-1,pi+1].forEach(j=>{if(j<0||j>=N)return;const d=ad(brg(a,P[j].xy),hd);if(d<bd){bd=d;best=j}});if(best!==null){pi=best;setPhoto();draw()}}
+tap($('bl'),()=>turn(-1));tap($('br'),()=>turn(1));tap($('bf'),fwd);
+let dragX=null;$('stage').addEventListener('pointerdown',e=>{if(e.target===cv)dragX=e.clientX});
+addEventListener('pointerup',e=>{if(dragX!==null&&mode==='sim'){const d=e.clientX-dragX;if(Math.abs(d)>50)turn(d<0?1:-1)}dragX=null});
+addEventListener('keydown',e=>{if(mode!=='sim')return;if(e.key==='ArrowLeft')turn(-1);if(e.key==='ArrowRight')turn(1);if(e.key==='ArrowUp')fwd()});
+$('dsel').addEventListener('change',()=>{dest=$('dsel').value===''?null:D.dests[+$('dsel').value];$('dsel').blur();draw()});
+// camera mode sensors
+function onOri(e){if(e.alpha==null)return;oriCount++;const a=rad(e.alpha),b=rad(e.beta),g=rad(e.gamma);
+  const E=-Math.sin(g)*Math.cos(a)-Math.cos(g)*Math.sin(b)*Math.sin(a),Nn=-Math.sin(g)*Math.sin(a)+Math.cos(g)*Math.sin(b)*Math.cos(a),Z=-Math.cos(b)*Math.cos(g);
+  const y=norm(deg(Math.atan2(E,Nn)));yawRaw=yawRaw==null?y:norm(yawRaw+sdiff(y,yawRaw)*0.35);pitch=pitch*0.7+deg(Math.asin(Math.max(-1,Math.min(1,-Z))))*0.3}
+let lp=9.8,armed=true,lastStep=0;
+function onMot(e){const g=e.accelerationIncludingGravity;if(!g||g.x==null)return;motCount++;const m=Math.hypot(g.x,g.y,g.z);lp=lp*0.75+m*0.25;const now=performance.now();
+  if(armed&&lp>11.0&&now-lastStep>330){armed=false;lastStep=now;step()}if(lp<10.0)armed=true}
+function step(){if(!calibrated)return;steps++;const t=tan(s),y=curYaw();if(ad(y,t)<70)s=Math.min(TOT,s+stepLen);else if(ad(y,t+180)<70)s=Math.max(0,s-stepLen);$('csteps').textContent=steps+'걸음'}
+let oriCount=0,motCount=0;
+function openCal(){$('calib').classList.remove('hide');updSens()}
+function updSens(){$('sens').textContent=`센서 상태: 방향 ${oriCount>0?'연결됨':'신호 없음'} · 걸음 ${motCount>0?'연결됨':'신호 없음'}`+(oriCount===0?' — 카카오톡 안에서 열면 센서가 막힐 수 있어요. 오른쪽 아래 메뉴에서 "다른 브라우저로 열기"(사파리/크롬)로 열어 주세요.':'')}
+function setCal(h){if(yawRaw==null){updSens();return}yawOff=sdiff(h,yawRaw);calibrated=true;$('calib').classList.add('hide');toast('방향을 맞췄어요');}
+tap($('cE'),()=>setCal(90));tap($('cW'),()=>setCal(270));tap($('cX'),()=>$('calib').classList.add('hide'));
+tap($('bcal'),openCal);
+tap($('barr'),()=>{if(!dest){s=S[nearestPt(s)];draw();return}const dir=dest.s>=s?1:-1;let j=nearestPt(s);if(Math.abs(S[j]-s)<0.8&&j+dir>=0&&j+dir<N&&(dir>0?S[j+dir]<=dest.s+4:S[j+dir]>=dest.s-4))j+=dir;s=S[j];toast(P[j].id+' 지점 도착으로 맞췄어요')});
+tap($('bback'),()=>{location.reload()});
+let raf=0;function loop(){draw();raf=requestAnimationFrame(loop)}
+async function startCam(){const w=$('warn');w.textContent='';
+  try{if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission){await DeviceOrientationEvent.requestPermission()}}catch(err){}
+  try{if(typeof DeviceMotionEvent!=='undefined'&&DeviceMotionEvent.requestPermission){await DeviceMotionEvent.requestPermission()}}catch(err){}
+  try{if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('none');
+    const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});cam.srcObject=st;await cam.play()}
+  catch(err){w.textContent='이 화면에서는 카메라를 켤 수 없어요. Claude 미리보기 창에서는 카메라가 막혀 있어서, 휴대폰에서 https 주소로 연 페이지에서만 돼요. 지금은 "사진으로 체험"을 눌러 보세요.';return}
+  mode='cam';img.style.display='none';cam.style.display='block';$('simB').classList.add('hide');$('camB').classList.remove('hide');$('csteps').classList.remove('hide');$('csteps').textContent='0걸음';$('cmode').textContent='카메라 AR';
+  addEventListener('deviceorientation',onOri);addEventListener('devicemotion',onMot);begin();loop();setTimeout(openCal,600);setInterval(()=>{if(!$('calib').classList.contains('hide'))updSens()},1000)}
+function begin(){const si=+$('ssel').value;pi=si;s=S[si];dest=D.dests[+$('sdest').value];$('dsel').value=$('sdest').value;
+  if(mode==='sim'){const dir=dest.s>=S[si]?1:-1;hd=tan(S[si]+(dir>0?0:-1e-3))+(dir<0?180:0);if(Math.abs(dest.s-S[si])<0.5)hd=brg(P[si].xy,dest.door);setPhoto()}
+  $('start').classList.add('hide');resize();draw()}
+$('goSim').addEventListener('click',()=>{mode='sim';begin()});
+$('goCam').addEventListener('click',startCam);
+resize();setPhoto();draw();
+}
+</script>
+</body>
+</html>
